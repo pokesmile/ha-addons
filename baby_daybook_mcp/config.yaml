@@ -1,5 +1,5 @@
 name: Baby Daybook MCP
-version: "0.1.0"
+version: "0.1.1"
 slug: baby_daybook_mcp
 description: Baby Daybook MCP server (OAuth) for Claude and Gemini, based on kamilio/baby-daybook-sdk
 url: https://github.com/kamilio/baby-daybook-sdk
@@ -16,7 +16,7 @@ ports:
 ports_description:
   8443/tcp: HTTPS (forward external port 443 here)
 options:
-  base_url: "https://CHANGE_ME.duckdns.org"
+  base_url: "https://pokesmile.duckdns.org"
   certfile: fullchain.pem
   keyfile: privkey.pem
   allowed_user_ids: ""
