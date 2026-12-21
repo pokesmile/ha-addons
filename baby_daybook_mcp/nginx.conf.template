@@ -1,0 +1,30 @@
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log stderr warn;
+events { worker_connections 256; }
+http {
+  access_log off;
+  server_tokens off;
+  server {
+    listen 8443 ssl http2;
+    ssl_certificate     __CERT__;
+    ssl_certificate_key __KEY__;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 5m;
+
+    # The Garmin watch relay is not needed here.
+    location = /garmin/sync { return 404; }
+
+    location / {
+      proxy_pass http://127.0.0.1:8080;
+      proxy_http_version 1.1;
+      proxy_set_header Host $http_host;
+      # Upstream rate limiting keys on this header (Fly.io convention).
+      proxy_set_header Fly-Client-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_buffering off;
+      proxy_read_timeout 1h;
+    }
+  }
+}

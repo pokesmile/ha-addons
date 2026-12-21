@@ -1,0 +1,17 @@
+diff --git a/src/oauth-app.ts b/src/oauth-app.ts
+index 893dee9..b59bf31 100644
+--- a/src/oauth-app.ts
++++ b/src/oauth-app.ts
+@@ -312,6 +312,12 @@ async function finishAuthorization(
+ ): Promise<void> {
+   const refreshToken = client.session.snapshot.refreshToken;
+   if (!refreshToken) throw new Error("Baby Daybook did not issue a refresh token");
++  const allowedUserIds = (process.env.BABY_DAYBOOK_ALLOWED_USER_IDS ?? "")
++    .split(",").map((id) => id.trim()).filter(Boolean);
++  if (allowedUserIds.length > 0 && !allowedUserIds.includes(client.session.userId)) {
++    console.warn(`Rejected Baby Daybook sign-in for user ${client.session.userId}`);
++    throw new Error("This Baby Daybook account is not allowed on this server");
++  }
+   const subject = deriveOAuthSubject(client.session.userId, context.encryptionKey);
+   context.database.saveBabyDaybookRefreshToken(subject, refreshToken);
+   context.sessions.invalidate(subject);
