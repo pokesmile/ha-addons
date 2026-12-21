@@ -1,5 +1,5 @@
 name: Baby Daybook MCP
-version: "0.3.2"
+version: "0.3.3"
 slug: baby_daybook_mcp
 description: Baby Daybook MCP server (OAuth) for Claude and Gemini, published with its own Tailscale Funnel
 url: https://github.com/kamilio/baby-daybook-sdk

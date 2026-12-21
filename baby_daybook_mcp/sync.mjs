@@ -124,24 +124,17 @@ function describe(activity, context) {
   };
 }
 
-async function recentActivities(client, babyUid, cutoff) {
-  // Ascending range query: Baby Daybook's Firestore has no descending index on startMillis.
-  const url = `${client.firestore.baseUrl}/${paths.baby(babyUid)}:runQuery`;
-  const response = await fetch(url, {
+// Baby Daybook's Firestore has no index on startMillis (neither direction), so the
+// records are listed once in full and then kept current through the svt sync stamp,
+// the same field the app's own sync uses.
+const FULL_RELOAD_MS = 24 * 3_600_000;
+const cache = new Map(); // babyUid -> { byUid: Map, lastSvt: number, loadedAt: number }
+
+async function runQuery(client, babyUid, structuredQuery) {
+  const response = await fetch(`${client.firestore.baseUrl}/${paths.baby(babyUid)}:runQuery`, {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${await client.session.getIdToken()}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: "dailyActions" }],
-        where: { fieldFilter: {
-          field: { fieldPath: "startMillis" }, op: "GREATER_THAN_OR_EQUAL", value: { integerValue: String(cutoff) },
-        } },
-        orderBy: [{ field: { fieldPath: "startMillis" }, direction: "ASCENDING" }],
-      },
-    }),
+    headers: { authorization: `Bearer ${await client.session.getIdToken()}`, "content-type": "application/json" },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: "dailyActions" }], ...structuredQuery } }),
   });
   const rows = await response.json().catch(() => undefined);
   if (!response.ok || !Array.isArray(rows)) {
@@ -152,6 +145,42 @@ async function recentActivities(client, babyUid, cutoff) {
     ...decodeDailyAction(decodeFields(document.fields ?? {})),
     uid: document.name.split("/").pop(),
   }));
+}
+
+function remember(entry, activity) {
+  entry.byUid.set(activity.uid, activity);
+  if (typeof activity.svt === "number" && activity.svt > entry.lastSvt) entry.lastSvt = activity.svt;
+}
+
+async function recentActivities(client, babyUid, cutoff) {
+  let entry = cache.get(babyUid);
+  if (!entry || Date.now() - entry.loadedAt > FULL_RELOAD_MS) {
+    entry = { byUid: new Map(), lastSvt: 0, loadedAt: Date.now() };
+    const collection = paths.babyCollection(babyUid, "dailyActions");
+    let pageToken;
+    do {
+      const page = await client.firestore.listPage(collection, { pageSize: 1000, includeDeleted: true, pageToken });
+      for (const document of page.documents) remember(entry, { ...decodeDailyAction(document.data), uid: document.id });
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    cache.set(babyUid, entry);
+    log(`loaded ${entry.byUid.size} records for ${babyUid}`);
+  } else {
+    for (;;) {
+      const changed = await runQuery(client, babyUid, {
+        where: { fieldFilter: {
+          field: { fieldPath: "svt" }, op: "GREATER_THAN",
+          value: { timestampValue: new Date(entry.lastSvt).toISOString() },
+        } },
+        orderBy: [{ field: { fieldPath: "svt" }, direction: "ASCENDING" }],
+        limit: 300,
+      });
+      const before = entry.lastSvt;
+      for (const activity of changed) remember(entry, activity);
+      if (changed.length < 300 || entry.lastSvt === before) break;
+    }
+  }
+  return [...entry.byUid.values()].filter((activity) => (activity.startMillis ?? 0) >= cutoff);
 }
 
 let botUserId;
