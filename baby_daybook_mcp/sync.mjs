@@ -1,7 +1,7 @@
 // Mirrors recent Baby Daybook activities into a Notion database, read-only for readers.
 // Runs next to the MCP server inside the add-on; settings come from environment variables.
 import { readFile, writeFile, rename } from "node:fs/promises";
-import { BabyDaybookClient, decodeDailyAction, paths } from "/app/dist/index.js";
+import { BabyDaybookClient, decodeDailyAction, decodeFields, paths } from "/app/dist/index.js";
 
 const env = process.env;
 const NOTION_TOKEN = env.NOTION_TOKEN;
@@ -125,21 +125,33 @@ function describe(activity, context) {
 }
 
 async function recentActivities(client, babyUid, cutoff) {
-  const collection = paths.babyCollection(babyUid, "dailyActions");
-  const result = [];
-  let pageToken;
-  do {
-    const page = await client.firestore.listPage(collection, {
-      orderBy: "startMillis desc", pageSize: 500, includeDeleted: true, pageToken,
-    });
-    for (const document of page.documents) {
-      const activity = { ...decodeDailyAction(document.data), uid: document.id };
-      if (activity.startMillis < cutoff) return result;
-      result.push(activity);
-    }
-    pageToken = page.nextPageToken;
-  } while (pageToken);
-  return result;
+  // Ascending range query: Baby Daybook's Firestore has no descending index on startMillis.
+  const url = `${client.firestore.baseUrl}/${paths.baby(babyUid)}:runQuery`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${await client.session.getIdToken()}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: "dailyActions" }],
+        where: { fieldFilter: {
+          field: { fieldPath: "startMillis" }, op: "GREATER_THAN_OR_EQUAL", value: { integerValue: String(cutoff) },
+        } },
+        orderBy: [{ field: { fieldPath: "startMillis" }, direction: "ASCENDING" }],
+      },
+    }),
+  });
+  const rows = await response.json().catch(() => undefined);
+  if (!response.ok || !Array.isArray(rows)) {
+    const message = (Array.isArray(rows) ? rows[0] : rows)?.error?.message ?? `HTTP ${response.status}`;
+    throw new Error(`Firestore query failed: ${message}`);
+  }
+  return rows.filter((row) => row.document).map(({ document }) => ({
+    ...decodeDailyAction(decodeFields(document.fields ?? {})),
+    uid: document.name.split("/").pop(),
+  }));
 }
 
 let botUserId;
