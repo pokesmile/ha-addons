@@ -18,9 +18,10 @@ RUN apt-get update \
 COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscale /usr/local/bin/
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build /src/dist/oauth-server.js /src/dist/oauth-server.js.map /app/dist/
+COPY --from=build /src/dist/oauth-server.js /src/dist/oauth-server.js.map /src/dist/index.js /app/dist/
 COPY --from=build /src/data/pdf-fonts /app/data/pdf-fonts
 COPY nginx.conf.template /etc/nginx/baby-daybook.conf.template
+COPY sync.mjs /app/sync.mjs
 COPY run.sh /run.sh
 RUN chmod 755 /run.sh
 CMD ["/run.sh"]

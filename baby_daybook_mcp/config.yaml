@@ -1,5 +1,5 @@
 name: Baby Daybook MCP
-version: "0.2.0"
+version: "0.3.0"
 slug: baby_daybook_mcp
 description: Baby Daybook MCP server (OAuth) for Claude and Gemini, published with its own Tailscale Funnel
 url: https://github.com/kamilio/baby-daybook-sdk
@@ -13,7 +13,19 @@ options:
   tailscale_authkey: ""
   tailscale_hostname: baby-daybook
   allowed_user_ids: ""
+  notion_token: ""
+  notion_database_id: "43dd58c989ef8159a8b7cb47543a7cd4"
+  baby_daybook_email: ""
+  baby_daybook_password: ""
+  sync_interval_minutes: 10
+  sync_days: 14
 schema:
   tailscale_authkey: password?
   tailscale_hostname: str
   allowed_user_ids: str?
+  notion_token: password?
+  notion_database_id: str?
+  baby_daybook_email: str?
+  baby_daybook_password: password?
+  sync_interval_minutes: int(2,1440)
+  sync_days: int(1,90)

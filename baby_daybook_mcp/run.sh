@@ -47,7 +47,16 @@ sed -e "s|__HOST__|$HOST|" /etc/nginx/baby-daybook.conf.template > /tmp/nginx.co
 nginx -c /tmp/nginx.conf
 timeout 60 $TS funnel --bg 8081 || echo "WARNING: could not turn on Funnel; check that Funnel and HTTPS certificates are allowed in your tailnet."
 
-# 4. The MCP server.
+# 4. Optional Notion mirror for read-only readers (e.g. ChatGPT through Notion).
+NOTION_TOKEN=$(jq -r '.notion_token // ""' "$OPTS") \
+NOTION_DATABASE_ID=$(jq -r '.notion_database_id // ""' "$OPTS") \
+SYNC_BD_EMAIL=$(jq -r '.baby_daybook_email // ""' "$OPTS") \
+SYNC_BD_PASSWORD=$(jq -r '.baby_daybook_password // ""' "$OPTS") \
+SYNC_INTERVAL_MINUTES=$(jq -r '.sync_interval_minutes // 10' "$OPTS") \
+SYNC_DAYS=$(jq -r '.sync_days // 14' "$OPTS") \
+  node /app/sync.mjs &
+
+# 5. The MCP server.
 export BABY_DAYBOOK_BASE_URL="$BASE_URL"
 export BABY_DAYBOOK_DB_PATH=/data/baby-daybook.sqlite
 export BABY_DAYBOOK_ALLOWED_USER_IDS="$ALLOWED"

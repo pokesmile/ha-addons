@@ -1,0 +1,220 @@
+// Mirrors recent Baby Daybook activities into a Notion database, read-only for readers.
+// Runs next to the MCP server inside the add-on; settings come from environment variables.
+import { readFile, writeFile, rename } from "node:fs/promises";
+import { BabyDaybookClient, decodeDailyAction, paths } from "/app/dist/index.js";
+
+const env = process.env;
+const NOTION_TOKEN = env.NOTION_TOKEN;
+const DATABASE_ID = (env.NOTION_DATABASE_ID ?? "").replace(/-/g, "").match(/[0-9a-f]{32}/i)?.[0];
+const EMAIL = env.SYNC_BD_EMAIL;
+const PASSWORD = env.SYNC_BD_PASSWORD;
+const INTERVAL_MS = Math.max(2, Number(env.SYNC_INTERVAL_MINUTES ?? 10)) * 60_000;
+const DAYS = Math.max(1, Number(env.SYNC_DAYS ?? 14));
+const TIME_ZONE = env.SYNC_TIME_ZONE || "Europe/Budapest";
+const SESSION_FILE = "/data/sync-session.json";
+const STATE_FILE = "/data/notion-sync.json";
+const NOTION_VERSION = "2022-06-28";
+
+const TYPE_LABELS = {
+  sleeping: "Alvás", bottle: "Üveg", food: "Étel", drink: "Ital", diaper_change: "Pelenka",
+  medicine: "Gyógyszer", bath: "Fürdés", walking_outside: "Séta", breastfeeding: "Szoptatás",
+  pump: "Fejés", tummy_time: "Hason fekvés", temperature: "Láz", doctor: "Orvos",
+};
+const UNIT_LABELS = { drops: "csepp", g: "g", ml: "ml", oz: "oz", pcs: "db" };
+const REACTIONS = { liked: "ízlett", neutral: "semleges", disliked: "nem ízlett" };
+
+const log = (...args) => console.log("[notion-sync]", ...args);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function readJson(file, fallback) {
+  try { return JSON.parse(await readFile(file, "utf8")); } catch { return fallback; }
+}
+async function writeJson(file, value) {
+  await writeFile(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
+  await rename(`${file}.tmp`, file);
+}
+
+async function connect() {
+  const onSessionChanged = async (session) => {
+    if (session?.refreshToken) await writeJson(SESSION_FILE, { refreshToken: session.refreshToken });
+  };
+  const saved = await readJson(SESSION_FILE, undefined);
+  if (saved?.refreshToken) {
+    try { return await BabyDaybookClient.fromRefreshToken(saved.refreshToken, { onSessionChanged }); }
+    catch (error) { log("saved session failed, signing in again:", error.message); }
+  }
+  if (!EMAIL || !PASSWORD) throw new Error("baby_daybook_email and baby_daybook_password are needed for the first sync");
+  const client = await BabyDaybookClient.signInWithEmail(EMAIL, PASSWORD, { onSessionChanged });
+  await onSessionChanged(client.session.snapshot);
+  return client;
+}
+
+async function notion(method, path, body) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(`https://api.notion.com/v1/${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${NOTION_TOKEN}`,
+        "notion-version": NOTION_VERSION,
+        "content-type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (response.status === 429 && attempt < 5) {
+      await sleep(Number(response.headers.get("retry-after") ?? 1) * 1000 + 250);
+      continue;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(`Notion ${method} ${path}: ${response.status} ${data.message ?? ""}`);
+      error.status = response.status;
+      throw error;
+    }
+    await sleep(350); // Notion allows about three requests a second.
+    return data;
+  }
+}
+
+function localIso(millis) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(millis)).map((part) => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+function describe(activity, context) {
+  const typeLabel = TYPE_LABELS[activity.type] ?? context.typeTitles.get(activity.type) ?? activity.type;
+  const group = activity.groupUid ? context.groupTitles.get(activity.groupUid) : undefined;
+  const details = [];
+  if (activity.volume > 0) details.push(`${activity.volume} ml`);
+  if (activity.amount > 0) details.push(`${activity.amount} ${UNIT_LABELS[activity.amountUnit] ?? activity.amountUnit ?? ""}`.trim());
+  if (activity.type === "diaper_change") {
+    details.push(activity.pee && activity.poo ? "pisis + kakis" : activity.poo ? "kakis" : activity.pee ? "pisis" : "száraz");
+  }
+  if (activity.type === "breastfeeding") {
+    if (activity.leftDuration > 0) details.push(`bal ${Math.round(activity.leftDuration / 60000)} perc`);
+    if (activity.rightDuration > 0) details.push(`jobb ${Math.round(activity.rightDuration / 60000)} perc`);
+  }
+  if (activity.temperature > 0) details.push(`${activity.temperature} °C`);
+  if (activity.hairWash) details.push("hajmosással");
+  if (activity.reaction && REACTIONS[activity.reaction]) details.push(REACTIONS[activity.reaction]);
+
+  let minutes = null;
+  if (!activity.inProgress) {
+    const ms = activity.duration > 0 ? activity.duration
+      : activity.endMillis > activity.startMillis ? activity.endMillis - activity.startMillis : 0;
+    if (ms > 0) minutes = Math.round(ms / 60000);
+  }
+  const title = [group ? `${typeLabel} – ${group}` : typeLabel, details.join(", ")].filter(Boolean).join(" · ");
+  const date = { start: localIso(activity.startMillis), time_zone: TIME_ZONE };
+  if (!activity.inProgress && activity.endMillis > activity.startMillis) date.end = localIso(activity.endMillis);
+  const text = (value) => [{ type: "text", text: { content: String(value ?? "").slice(0, 1900) } }];
+
+  return {
+    "Bejegyzés": { title: text(title) },
+    "Időpont": { date },
+    "Típus": { select: { name: typeLabel } },
+    "Részletek": { rich_text: text(details.join(", ")) },
+    "Időtartam (perc)": { number: minutes },
+    "Megjegyzés": { rich_text: text(activity.notes) },
+    "Folyamatban": { checkbox: Boolean(activity.inProgress) },
+    "Baba": { select: { name: context.babyName } },
+    "Azonosító": { rich_text: text(activity.uid) },
+  };
+}
+
+async function recentActivities(client, babyUid, cutoff) {
+  const collection = paths.babyCollection(babyUid, "dailyActions");
+  const result = [];
+  let pageToken;
+  do {
+    const page = await client.firestore.listPage(collection, {
+      orderBy: "startMillis desc", pageSize: 500, includeDeleted: true, pageToken,
+    });
+    for (const document of page.documents) {
+      const activity = { ...decodeDailyAction(document.data), uid: document.id };
+      if (activity.startMillis < cutoff) return result;
+      result.push(activity);
+    }
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return result;
+}
+
+async function syncOnce(client) {
+  const state = await readJson(STATE_FILE, {});
+  const cutoff = Date.now() - DAYS * 86_400_000;
+  let created = 0, updated = 0, archived = 0;
+
+  for (const baby of await client.listBabies()) {
+    const babyClient = client.baby(baby.uid);
+    const [groups, types] = await Promise.all([babyClient.listGroups(), babyClient.activityTypes.list()]);
+    const context = {
+      babyName: baby.name || "Baba",
+      groupTitles: new Map(groups.map((group) => [group.uid, group.title])),
+      typeTitles: new Map(types.map((type) => [type.uid, type.title])),
+    };
+
+    for (const activity of await recentActivities(client, baby.uid, cutoff)) {
+      const known = state[activity.uid];
+      if (activity.deleted) {
+        if (known?.pageId && !known.archived) {
+          await notion("PATCH", `pages/${known.pageId}`, { archived: true }).catch((error) => {
+            if (error.status !== 404) throw error;
+          });
+          state[activity.uid] = { ...known, archived: true };
+          archived++;
+        }
+        continue;
+      }
+      if (known && !known.archived && known.updatedMillis === activity.updatedMillis) continue;
+      const properties = describe(activity, context);
+      let pageId = known?.archived ? undefined : known?.pageId;
+      if (pageId) {
+        try {
+          await notion("PATCH", `pages/${pageId}`, { properties });
+          updated++;
+        } catch (error) {
+          if (error.status !== 404 && error.status !== 400) throw error;
+          pageId = undefined;
+        }
+      }
+      if (!pageId) {
+        const page = await notion("POST", "pages", { parent: { database_id: DATABASE_ID }, properties });
+        pageId = page.id;
+        created++;
+      }
+      state[activity.uid] = { pageId, updatedMillis: activity.updatedMillis, startMillis: activity.startMillis };
+      await writeJson(STATE_FILE, state);
+    }
+  }
+
+  // Forget bookkeeping for entries that left the window; their Notion rows stay as history.
+  for (const [uid, entry] of Object.entries(state)) {
+    if ((entry.startMillis ?? 0) < cutoff - 7 * 86_400_000) delete state[uid];
+  }
+  await writeJson(STATE_FILE, state);
+  if (created || updated || archived) log(`created ${created}, updated ${updated}, archived ${archived}`);
+}
+
+async function main() {
+  if (!NOTION_TOKEN || !DATABASE_ID) {
+    log("notion_token or notion_database_id is not set; sync is off");
+    return;
+  }
+  log(`syncing the last ${DAYS} days every ${INTERVAL_MS / 60000} minutes`);
+  let client;
+  for (;;) {
+    try {
+      client ??= await connect();
+      await syncOnce(client);
+    } catch (error) {
+      log("sync failed:", error.message);
+      if (/auth|token|sign|credential|401|403/i.test(error.message)) client = undefined;
+    }
+    await sleep(INTERVAL_MS);
+  }
+}
+
+main();
