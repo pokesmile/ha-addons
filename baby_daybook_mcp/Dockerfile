@@ -9,10 +9,13 @@ RUN git clone https://github.com/kamilio/baby-daybook-sdk.git . && git checkout 
 COPY allowlist.patch /tmp/allowlist.patch
 RUN git apply /tmp/allowlist.patch && npm ci && npm run build
 
+FROM tailscale/tailscale:stable AS tailscale
+
 FROM node:24.14.0-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends nginx-light jq openssl \
+ && apt-get install -y --no-install-recommends nginx-light jq openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscale /usr/local/bin/
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /src/dist/oauth-server.js /src/dist/oauth-server.js.map /app/dist/
