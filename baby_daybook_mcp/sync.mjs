@@ -142,11 +142,34 @@ async function recentActivities(client, babyUid, cutoff) {
   return result;
 }
 
+let botUserId;
+
+async function queryAllPages() {
+  const pages = [];
+  let cursor;
+  do {
+    const page = await notion("POST", `databases/${DATABASE_ID}/query`, {
+      page_size: 100, ...(cursor ? { start_cursor: cursor } : {}),
+    });
+    pages.push(...page.results);
+    cursor = page.has_more ? page.next_cursor : undefined;
+  } while (cursor);
+  return pages;
+}
+
+async function archive(pageId) {
+  await notion("PATCH", `pages/${pageId}`, { archived: true }).catch((error) => {
+    if (error.status !== 404) throw error;
+  });
+}
+
 async function syncOnce(client) {
   const state = await readJson(STATE_FILE, {});
   const cutoff = Date.now() - DAYS * 86_400_000;
-  let created = 0, updated = 0, archived = 0;
+  const counts = { created: 0, updated: 0, archived: 0, reverted: 0 };
 
+  // 1. Everything the database should show: live activities of the last DAYS days.
+  const wanted = new Map();
   for (const baby of await client.listBabies()) {
     const babyClient = client.baby(baby.uid);
     const [groups, types] = await Promise.all([babyClient.listGroups(), babyClient.activityTypes.list()]);
@@ -155,47 +178,52 @@ async function syncOnce(client) {
       groupTitles: new Map(groups.map((group) => [group.uid, group.title])),
       typeTitles: new Map(types.map((type) => [type.uid, type.title])),
     };
-
     for (const activity of await recentActivities(client, baby.uid, cutoff)) {
-      const known = state[activity.uid];
-      if (activity.deleted) {
-        if (known?.pageId && !known.archived) {
-          await notion("PATCH", `pages/${known.pageId}`, { archived: true }).catch((error) => {
-            if (error.status !== 404) throw error;
-          });
-          state[activity.uid] = { ...known, archived: true };
-          archived++;
-        }
-        continue;
-      }
-      if (known && !known.archived && known.updatedMillis === activity.updatedMillis) continue;
-      const properties = describe(activity, context);
-      let pageId = known?.archived ? undefined : known?.pageId;
-      if (pageId) {
-        try {
-          await notion("PATCH", `pages/${pageId}`, { properties });
-          updated++;
-        } catch (error) {
-          if (error.status !== 404 && error.status !== 400) throw error;
-          pageId = undefined;
-        }
-      }
-      if (!pageId) {
-        const page = await notion("POST", "pages", { parent: { database_id: DATABASE_ID }, properties });
-        pageId = page.id;
-        created++;
-      }
-      state[activity.uid] = { pageId, updatedMillis: activity.updatedMillis, startMillis: activity.startMillis };
-      await writeJson(STATE_FILE, state);
+      if (!activity.deleted) wanted.set(activity.uid, { activity, context });
     }
   }
 
-  // Forget bookkeeping for entries that left the window; their Notion rows stay as history.
-  for (const [uid, entry] of Object.entries(state)) {
-    if ((entry.startMillis ?? 0) < cutoff - 7 * 86_400_000) delete state[uid];
+  // 2. Reconcile what is in Notion: only rows this add-on wrote, unedited, inside the window.
+  botUserId ??= (await notion("GET", "users/me")).id;
+  const seen = new Set();
+  for (const page of await queryAllPages()) {
+    const uid = page.properties?.["Azonosító"]?.rich_text?.map((part) => part.plain_text).join("") ?? "";
+    const entry = wanted.get(uid);
+    const ours = page.created_by?.id === botUserId;
+    if (!ours || !entry || seen.has(uid)) {
+      // Rows added by hand, duplicates, deleted activities and rows older than the window go.
+      await archive(page.id);
+      if (state[uid]?.pageId === page.id) delete state[uid];
+      counts.archived++;
+      continue;
+    }
+    seen.add(uid);
+    const editedByHand = page.last_edited_by?.id !== botUserId;
+    const changed = state[uid]?.updatedMillis !== entry.activity.updatedMillis || state[uid]?.pageId !== page.id;
+    if (editedByHand || changed) {
+      await notion("PATCH", `pages/${page.id}`, { properties: describe(entry.activity, entry.context) });
+      counts[editedByHand ? "reverted" : "updated"]++;
+    }
+    state[uid] = { pageId: page.id, updatedMillis: entry.activity.updatedMillis };
   }
+
+  // 3. New activities that have no row yet.
+  for (const [uid, entry] of wanted) {
+    if (seen.has(uid)) continue;
+    const page = await notion("POST", "pages", {
+      parent: { database_id: DATABASE_ID },
+      properties: describe(entry.activity, entry.context),
+    });
+    state[uid] = { pageId: page.id, updatedMillis: entry.activity.updatedMillis };
+    counts.created++;
+    await writeJson(STATE_FILE, state);
+  }
+
+  for (const uid of Object.keys(state)) if (!wanted.has(uid)) delete state[uid];
   await writeJson(STATE_FILE, state);
-  if (created || updated || archived) log(`created ${created}, updated ${updated}, archived ${archived}`);
+  if (Object.values(counts).some(Boolean)) {
+    log(`created ${counts.created}, updated ${counts.updated}, reverted ${counts.reverted}, removed ${counts.archived}`);
+  }
 }
 
 async function main() {

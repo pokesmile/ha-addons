@@ -1,0 +1,28 @@
+configuration:
+  tailscale_authkey:
+    name: Tailscale auth key
+    description: Csak az első induláshoz kell (Tailscale admin > Settings > Keys). Utána kiüríthető.
+  tailscale_hostname:
+    name: Tailscale eszköznév
+    description: Ebből lesz a nyilvános cím, pl. https://baby-daybook.<tailnet>.ts.net
+  allowed_user_ids:
+    name: Engedélyezett Baby Daybook user ID-k
+    description: Vesszővel elválasztva. Üresen bárki csatlakozhat.
+  notion_token:
+    name: Notion integrációs kulcs
+    description: Az ntn_… kezdetű Internal Integration Secret. Üresen a Notion-szinkron ki van kapcsolva.
+  notion_database_id:
+    name: Notion adatbázis azonosító
+    description: A „Bence napló” adatbázis azonosítója vagy linkje.
+  baby_daybook_email:
+    name: Baby Daybook e-mail
+    description: A Notion-szinkron ezzel a fiókkal olvas. Az első sikeres futás után elmenti a bejelentkezést.
+  baby_daybook_password:
+    name: Baby Daybook jelszó
+    description: Az első sikeres szinkron után kiüríthető.
+  sync_interval_minutes:
+    name: Szinkronizálás gyakorisága (perc)
+    description: Ennyi percenként frissül a Notion (2–1440).
+  sync_days:
+    name: Megjelenített napok száma
+    description: Az utolsó ennyi nap bejegyzései látszanak a Notionben, a régebbiek törlődnek onnan (1–90).

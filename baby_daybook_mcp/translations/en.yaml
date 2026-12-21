@@ -1,0 +1,32 @@
+configuration:
+  tailscale_authkey:
+    name: Tailscale auth key
+    description: Only needed for the first start (Tailscale admin > Settings > Keys).
+      Can be cleared afterwards.
+  tailscale_hostname:
+    name: Tailscale device name
+    description: Becomes the public address, e.g. https://baby-daybook.<tailnet>.ts.net
+  allowed_user_ids:
+    name: Allowed Baby Daybook user IDs
+    description: Comma-separated. Empty lets any account connect.
+  notion_token:
+    name: Notion integration secret
+    description: The ntn_… Internal Integration Secret. Empty turns the Notion sync
+      off.
+  notion_database_id:
+    name: Notion database ID
+    description: ID or link of the Notion database to fill.
+  baby_daybook_email:
+    name: Baby Daybook e-mail
+    description: Account the Notion sync reads with. The sign-in is saved after the
+      first successful run.
+  baby_daybook_password:
+    name: Baby Daybook password
+    description: Can be cleared after the first successful sync.
+  sync_interval_minutes:
+    name: Sync interval (minutes)
+    description: How often Notion is refreshed (2–1440).
+  sync_days:
+    name: Days shown
+    description: Notion shows the entries of this many last days; older rows are removed
+      (1–90).
