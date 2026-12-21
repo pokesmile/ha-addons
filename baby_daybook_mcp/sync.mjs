@@ -84,7 +84,7 @@ function localIso(millis) {
 }
 
 function describe(activity, context) {
-  const typeLabel = TYPE_LABELS[activity.type] ?? context.typeTitles.get(activity.type) ?? activity.type;
+  const typeLabel = TYPE_LABELS[activity.type] || context.typeTitles.get(activity.type)?.trim() || activity.type?.trim() || "Egyéb";
   const group = activity.groupUid ? context.groupTitles.get(activity.groupUid) : undefined;
   const details = [];
   if (activity.volume > 0) details.push(`${activity.volume} ml`);
@@ -109,17 +109,19 @@ function describe(activity, context) {
   const title = [group ? `${typeLabel} – ${group}` : typeLabel, details.join(", ")].filter(Boolean).join(" · ");
   const date = { start: localIso(activity.startMillis), time_zone: TIME_ZONE };
   if (!activity.inProgress && activity.endMillis > activity.startMillis) date.end = localIso(activity.endMillis);
+  // Select option names must be non-empty and may not contain commas.
+  const option = (value, fallback) => String(value ?? "").replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || fallback;
   const text = (value) => [{ type: "text", text: { content: String(value ?? "").slice(0, 1900) } }];
 
   return {
     "Bejegyzés": { title: text(title) },
     "Időpont": { date },
-    "Típus": { select: { name: typeLabel } },
+    "Típus": { select: { name: option(typeLabel, "Egyéb") } },
     "Részletek": { rich_text: text(details.join(", ")) },
     "Időtartam (perc)": { number: minutes },
     "Megjegyzés": { rich_text: text(activity.notes) },
     "Folyamatban": { checkbox: Boolean(activity.inProgress) },
-    "Baba": { select: { name: context.babyName } },
+    "Baba": { select: { name: option(context.babyName, "Baba") } },
     "Azonosító": { rich_text: text(activity.uid) },
   };
 }
@@ -242,8 +244,13 @@ async function syncOnce(client) {
     const editedByHand = page.last_edited_by?.id !== botUserId;
     const changed = state[uid]?.updatedMillis !== entry.activity.updatedMillis || state[uid]?.pageId !== page.id;
     if (editedByHand || changed) {
-      await notion("PATCH", `pages/${page.id}`, { properties: describe(entry.activity, entry.context) });
-      counts[editedByHand ? "reverted" : "updated"]++;
+      try {
+        await notion("PATCH", `pages/${page.id}`, { properties: describe(entry.activity, entry.context) });
+        counts[editedByHand ? "reverted" : "updated"]++;
+      } catch (error) {
+        log(`skipped ${uid}: ${error.message}`);
+        continue;
+      }
     }
     state[uid] = { pageId: page.id, updatedMillis: entry.activity.updatedMillis };
   }
@@ -251,10 +258,17 @@ async function syncOnce(client) {
   // 3. New activities that have no row yet.
   for (const [uid, entry] of wanted) {
     if (seen.has(uid)) continue;
-    const page = await notion("POST", "pages", {
-      parent: { database_id: DATABASE_ID },
-      properties: describe(entry.activity, entry.context),
-    });
+    let page;
+    try {
+      page = await notion("POST", "pages", {
+        parent: { database_id: DATABASE_ID },
+        properties: describe(entry.activity, entry.context),
+      });
+    } catch (error) {
+      if (error.status !== 400) throw error;
+      log(`skipped ${uid} (${entry.activity.type}): ${error.message}`);
+      continue;
+    }
     state[uid] = { pageId: page.id, updatedMillis: entry.activity.updatedMillis };
     counts.created++;
     await writeJson(STATE_FILE, state);
