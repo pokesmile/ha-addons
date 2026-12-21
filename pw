@@ -1,0 +1,11 @@
+#!/bin/sh
+# Sends a Firebase password-reset e-mail for a Baby Daybook account,
+# so a Google- or code-only account also gets an e-mail+password sign-in.
+printf 'Baby Daybook e-mail: '
+read -r email </dev/tty
+curl -s 'https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=AIzaSyDIjjUS-7888pKeaVgNM1g2lSLOX4i6Na8' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Android-Package: com.drillyapps.babydaybook' \
+  -H 'X-Android-Cert: F63803E1E071269A0DDAB71664A1A55F6F27F8D4' \
+  -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$email\"}"
+echo
